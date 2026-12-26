@@ -85,6 +85,25 @@ override updates the upstream optional ws 8.21.0 dependency to the patched
 The build verifies this override if the vulnerable dependency is declared.
 The BetterWright package itself and its managed Chromium remain unmodified.
 
+### Known vendor-unfixed security findings (2026-12-26)
+
+The first integration-tested candidate used the current Debian 13 base and
+upgraded system packages. Trivy reported these three CRITICAL entries with
+no fixed Debian package version available:
+
+- libmbedcrypto16 3.6.6-0.1~deb13u1: [CVE-2026-115490](https://security-tracker.debian.org/tracker/CVE-2026-115490) and [CVE-2026-116375](https://security-tracker.debian.org/tracker/CVE-2026-116375).
+- libxml2 2.12.7+dfsg+really2.9.14-2.1+deb13u3: [CVE-2026-6653](https://security-tracker.debian.org/tracker/CVE-2026-6653).
+
+The package dependency report traces libmbedcrypto16 to FFmpeg via librist4
+and libavformat61. Removing FFmpeg would remove documented recording support.
+libxml2 is also in the Mesa/LLVM and Playwright system dependency chain. We
+retain the documented capabilities instead of silently removing or overriding
+Debian's packages. Weekly checks detect vendor fixes and trigger a new tested
+build. The full vulnerability-report artifact is the authority for each build;
+these observations do not imply a vulnerability-free image. The default
+offline network and no inbound ports reduce exposure, not the actual findings.
+
+
 Watchtower can follow latest with its existing all-containers configuration;
 no Watchtower labels are required. For graceful updates, configure the
 existing Watchtower service globally with its documented --stop-timeout 60s
