@@ -1,0 +1,26 @@
+services:
+  betterwright:
+    image: ${BETTERWRIGHT_IMAGE:-ghcr.io/bruvv/betterwright-docker:latest}
+    platform: linux/amd64
+    init: true
+    user: "10000:10000"
+    read_only: true
+    # Change to bridge only if internet access is required.
+    network_mode: "${BETTERWRIGHT_NETWORK:-none}"
+    tmpfs:
+      - /tmp:rw,mode=1777,size=256m
+    shm_size: 2gb
+    mem_limit: 4g
+    cpus: 4
+    environment:
+      TZ: Europe/Amsterdam
+    security_opt:
+      - seccomp=${BETTERWRIGHT_SECCOMP:-./seccomp_profile.json}
+      - no-new-privileges:true
+    volumes:
+      - betterwright-home:/home/betterwright
+    restart: unless-stopped
+    stop_grace_period: 60s
+volumes:
+  betterwright-home:
+    name: betterwright-home

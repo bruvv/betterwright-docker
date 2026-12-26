@@ -1,0 +1,6 @@
+**
+!Dockerfile
+!scripts/
+!scripts/entrypoint.sh
+!.generated/
+!.generated/betterwright.tgz

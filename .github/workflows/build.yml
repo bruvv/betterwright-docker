@@ -1,0 +1,158 @@
+name: Build and verify BetterWright
+on:
+  schedule:
+    - cron: '17 * * * *'
+    - cron: '47 3 * * 0'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild and re-test even when upstream has not changed
+        type: boolean
+        default: true
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - 'scripts/**'
+      - '.github/workflows/build.yml'
+permissions: {}
+concurrency:
+  group: betterwright-publish
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      version: ${{ steps.upstream.outputs.version }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      imageid: ${{ steps.archive.outputs.imageid }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify source distribution and pinned managed browser
+        id: upstream
+        run: python3 scripts/resolve.py
+      - name: Read registry metadata
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Check whether a rebuild is needed
+        id: plan
+        env:
+          FORCE: ${{ (github.event_name == 'workflow_dispatch' && inputs.force) || github.event_name == 'push' }}
+          WEEKLY: ${{ github.event.schedule == '47 3 * * 0' }}
+        run: bash scripts/plan.sh
+      - name: Build exact Linux AMD64 candidate
+        if: steps.plan.outputs.build == 'true'
+        env:
+          BASE: ${{ steps.plan.outputs.base_image }}
+          VERSION: ${{ steps.upstream.outputs.version }}
+          CHROMIUM_TAG: ${{ steps.upstream.outputs.chromium_tag }}
+          CHROMIUM_SHA: ${{ steps.upstream.outputs.chromium_sha }}
+          UPSTREAM_KEY: ${{ steps.upstream.outputs.upstream_key }}
+          RECIPE_KEY: ${{ steps.plan.outputs.recipe_key }}
+        run: |
+          docker build --platform linux/amd64 --pull --no-cache \
+            --build-arg "BASE_IMAGE=$BASE" \
+            --build-arg "BW_VERSION=$VERSION" \
+            --build-arg "CHROMIUM_TAG=$CHROMIUM_TAG" \
+            --build-arg "CHROMIUM_SHA=$CHROMIUM_SHA" \
+            --build-arg "UPSTREAM_KEY=$UPSTREAM_KEY" \
+            --build-arg "RECIPE_KEY=$RECIPE_KEY" \
+            --tag betterwright-candidate:ci .
+          docker image inspect -f '{{.Os}}/{{.Architecture}} {{.Config.User}}' betterwright-candidate:ci | grep -Fx 'linux/amd64 10000:10000'
+          docker run --rm betterwright-candidate:ci --version | grep -F "$VERSION"
+      - name: Sandboxed browser, real HTTPS, Watchtower, persistence and rollback
+        if: steps.plan.outputs.build == 'true'
+        env:
+          HAS_PREVIOUS: ${{ steps.plan.outputs.has_previous }}
+        run: |
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/microsoft/playwright/ae935a43d9e376e4759548f6b3c6905c7b282333/utils/docker/seccomp_profile.json -o .generated/seccomp_profile.json
+          echo 'cc3e61cabda6bbc1e53e54d27ba4d55a9d3be829b6dd1a596f4a7b31b1cc7849  .generated/seccomp_profile.json' | sha256sum -c -
+          previous=""
+          if [ "$HAS_PREVIOUS" = true ]; then previous=ghcr.io/bruvv/betterwright-docker:latest; fi
+          bash scripts/test-image.sh betterwright-candidate:ci "$previous"
+      - name: Scan immutable candidate; gate fixable HIGH and CRITICAL CVEs
+        if: steps.plan.outputs.build == 'true'
+        run: bash scripts/scan.sh betterwright-candidate:ci
+      - name: Preserve vulnerability findings
+        if: always() && steps.plan.outputs.build == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vulnerability-report
+          path: .generated/vulnerabilities.json
+          retention-days: 7
+          include-hidden-files: true
+          if-no-files-found: ignore
+      - name: Serialize the already-tested image without rebuilding
+        id: archive
+        if: steps.plan.outputs.build == 'true'
+        run: |
+          mkdir -p .generated/approved
+          docker save betterwright-candidate:ci | gzip -1 > .generated/approved/image.tar.gz
+          (cd .generated/approved && sha256sum image.tar.gz > sha256.txt)
+          printf 'imageid=%s\n' "$(docker image inspect -f '{{.Id}}' betterwright-candidate:ci)" >> "$GITHUB_OUTPUT"
+      - name: Upload only a tested and scanned image
+        id: upload
+        if: steps.plan.outputs.build == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: approved-image
+          path: .generated/approved/
+          compression-level: 0
+          retention-days: 1
+          include-hidden-files: true
+          if-no-files-found: error
+  publish:
+    needs: verify
+    if: needs.verify.result == 'success' && needs.verify.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      packages: write
+    steps:
+      - name: Download approved image from this successful run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact_id }}
+          path: approved
+      - name: Verify image archive and identity before publishing
+        env:
+          EXPECTED_ID: ${{ needs.verify.outputs.imageid }}
+        run: |
+          cd approved
+          sha256sum -c sha256.txt
+          gzip -dc image.tar.gz | docker load
+          test "$(docker image inspect -f '{{.Id}}' betterwright-candidate:ci)" = "$EXPECTED_ID"
+      - name: Publish immutable revision, version and finally latest
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          EXPECTED_ID: ${{ needs.verify.outputs.imageid }}
+        run: |
+          image=ghcr.io/bruvv/betterwright-docker
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$EXPECTED_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+          revision="$VERSION-$(echo "$EXPECTED_ID" | cut -c8-23)"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag betterwright-candidate:ci "$image:$revision"
+          docker push "$image:$revision"
+          docker tag betterwright-candidate:ci "$image:$VERSION"
+          docker push "$image:$VERSION"
+          docker tag betterwright-candidate:ci "$image:latest"
+          docker push "$image:latest"
+          digest="$(docker buildx imagetools inspect "$image:latest" --format '{{.Manifest.Digest}}')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          result="$(docker buildx imagetools inspect "$image:latest" --format '{{json .Image}}')"
+          test "$(jq -r '.config.Labels["org.opencontainers.image.version"]' <<< "$result")" = "$VERSION"
+          printf 'Published %s:%s, %s:%s and %s@%s\n' "$image" "$revision" "$image" "$VERSION" "$image" "$digest" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker logout ghcr.io

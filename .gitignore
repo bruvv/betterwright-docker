@@ -1,0 +1,9 @@
+.generated/
+.env
+*.tar
+*.tar.gz
+*.tgz
+__pycache__/
+data/
+backup/
+seccomp_profile.json
