@@ -66,8 +66,8 @@ jobs:
             --build-arg "BW_VERSION=$VERSION" \
             --build-arg "CHROMIUM_TAG=$CHROMIUM_TAG" \
             --build-arg "CHROMIUM_SHA=$CHROMIUM_SHA" \
-            --build-arg "UPSTREAM_KEY=$UPSTREAM_KEY" \
-            --build-arg "RECIPE_KEY=$RECIPE_KEY" \
+            --build-arg "UPSTREAM_HASH=$UPSTREAM_KEY" \
+            --build-arg "RECIPE_HASH=$RECIPE_KEY" \
             --tag betterwright-candidate:ci .
           docker image inspect -f '{{.Os}}/{{.Architecture}} {{.Config.User}}' betterwright-candidate:ci | grep -Fx 'linux/amd64 10000:10000'
           docker run --rm betterwright-candidate:ci --version | grep -F "$VERSION"

@@ -9,6 +9,7 @@ reg="$prefix-registry"
 target="$prefix-target"
 offline="$prefix-offline"
 volume="$prefix-data"
+rollback_volume="$prefix-rollback"
 tag="127.0.0.1:5000/$prefix:latest"
 registry="registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
 watchtower="containrrr/watchtower:1.7.1@sha256:6dd50763bbd632a83cb154d5451700530d1e44200b268a4e9488fefdfcf2b038"
@@ -17,11 +18,14 @@ opts=(--init --user 10000:10000 --read-only --tmpfs /tmp:rw,mode=1777,size=256m 
 
 cleanup() {
   docker rm -f "$target" "$offline" "$reg" >/dev/null 2>&1 || true
-  docker volume rm "$volume" >/dev/null 2>&1 || true
+  docker volume rm "$volume" "$rollback_volume" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 check_result() {
   jq -e --arg expected "$1" '.ok==true and .result==$expected'
+}
+check_state() {
+  jq -e '.ok==true and .result.cookie==true and .result.storage==true and .result.title=="Example Domain"' 
 }
 browser() {
   docker exec "$target" betterwright run --no-ad-block -c "$1"
@@ -54,12 +58,16 @@ docker push "$tag"
 docker volume create "$volume"
 docker run -d --name "$target" "${opts[@]}" --restart unless-stopped --mount "type=volume,source=$volume,target=/home/betterwright" "$tag"
 docker exec "$target" sh -ec 'mkdir -p "$BETTERWRIGHT_HOME"; printf "%s\n" "{\"launch\":{}}" > "$BETTERWRIGHT_HOME/config.json"'
-browser 'await page.goto("https://example.com"); if(await page.title()!=="Example Domain") throw Error("title"); return await page.evaluate(()=>{ document.cookie="bw_ci=preserve; Max-Age=86400; Path=/; Secure; SameSite=Lax"; localStorage.setItem("bw_ci","preserve"); return document.cookie.includes("bw_ci=preserve") ? "preserve":"missing"; })' | check_result preserve
+browser 'await page.goto("https://example.com"); return await page.evaluate(()=>{ document.cookie="bw_ci=preserve; Max-Age=86400; Path=/; Secure; SameSite=Lax"; localStorage.setItem("bw_ci","preserve"); return { cookie:document.cookie.includes("bw_ci=preserve"), storage:localStorage.getItem("bw_ci")==="preserve", title:document.title }; })' | tee .generated/initial-state.json | check_state
 docker exec -i "$target" sh -s < scripts/sandbox-check.sh
 docker stop -t 60 "$target"
 docker logs "$target" 2>&1 | grep -F 'BetterWright sessions closed'
+# Capture a genuinely cold backup in a CI-owned file, before updating.
+umask 077
+docker run --rm --network none --read-only --mount "type=volume,source=$volume,target=/home/betterwright,readonly" --entrypoint tar "$previous" -C /home/betterwright -cf - . > .generated/pre-update.tar
+test -s .generated/pre-update.tar
 docker start "$target"
-browser 'await page.goto("https://example.com"); return await page.evaluate(()=> document.cookie.includes("bw_ci=preserve") && localStorage.getItem("bw_ci")==="preserve" ? "preserve":"missing")' | check_result preserve
+browser 'await page.goto("https://example.com"); return await page.evaluate(()=>({cookie:document.cookie.includes("bw_ci=preserve"),storage:localStorage.getItem("bw_ci")==="preserve",title:document.title}))' | tee .generated/restart-state.json | check_state || { cat .generated/restart-state.json; exit 1; }
 old_id="$(docker inspect -f '{{.Id}}' "$target")"
 old_image="$(docker inspect -f '{{.Image}}' "$target")"
 docker tag "$candidate" "$tag"
@@ -76,15 +84,17 @@ test "$new_id" != "$old_id"
 test "$new_image" != "$old_image"
 test "$new_image" = "$(docker image inspect -f '{{.Id}}' "$candidate")"
 docker exec "$target" sh -ec 'test "$(cat "$BETTERWRIGHT_HOME/config.json")" = "{\"launch\":{}}"'
-browser 'await page.goto("https://example.com"); return await page.evaluate(()=>document.title==="Example Domain" && document.cookie.includes("bw_ci=preserve") && localStorage.getItem("bw_ci")==="preserve" ? "preserve":"missing")' | check_result preserve
+browser 'await page.goto("https://example.com"); return await page.evaluate(()=>({cookie:document.cookie.includes("bw_ci=preserve"),storage:localStorage.getItem("bw_ci")==="preserve",title:document.title}))' | tee .generated/after-update.json | check_state
 docker exec -i "$target" sh -s < scripts/sandbox-check.sh
 echo "PASS Watchtower replaced the container and preserved persistent cookie, localStorage and config; real website and renderer sandbox pass"
 
-# Restore previous tag on the same isolated volume, verifying the rollback
-# procedure for synthetic state. Real-world downgrade compatibility is not
-# guaranteed: use pre-update backups for production rollbacks.
+# Restore the pre-update cold backup into an independent state volume
+# and run the previous image. Do not downgrade an already migrated profile.
 docker stop -t 60 "$target"
 docker rm "$target"
-docker run -d --name "$target" "${opts[@]}" --mount "type=volume,source=$volume,target=/home/betterwright" "$previous"
-browser 'await page.goto("https://example.com"); return await page.evaluate(()=>document.cookie.includes("bw_ci=preserve") && localStorage.getItem("bw_ci")==="preserve" ? "preserve":"missing")' | check_result preserve
-echo "PASS disposable rollback cookie and localStorage"
+docker volume create "$rollback_volume"
+docker run --rm -i --network none --read-only --mount "type=volume,source=$rollback_volume,target=/home/betterwright" --entrypoint tar "$previous" -C /home/betterwright -xpf - < .generated/pre-update.tar
+docker run -d --name "$target" "${opts[@]}" --mount "type=volume,source=$rollback_volume,target=/home/betterwright" "$previous"
+docker exec "$target" sh -ec 'test "$(cat "$BETTERWRIGHT_HOME/config.json")" = "{\"launch\":{}}"'
+browser 'await page.goto("https://example.com"); return await page.evaluate(()=>({cookie:document.cookie.includes("bw_ci=preserve"),storage:localStorage.getItem("bw_ci")==="preserve",title:document.title}))' | tee .generated/rollback.json | check_state
+echo "PASS disposable rollback from pre-update cold backup: config, cookie and localStorage"

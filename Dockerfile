@@ -23,8 +23,8 @@ ARG BASE_IMAGE
 ARG BW_VERSION
 ARG CHROMIUM_SHA
 ARG CHROMIUM_TAG
-ARG RECIPE_KEY
-ARG UPSTREAM_KEY
+ARG RECIPE_HASH
+ARG UPSTREAM_HASH
 USER root
 ENV TZ=Europe/Amsterdam \
     HOME=/home/betterwright \
@@ -52,8 +52,8 @@ LABEL org.opencontainers.image.title="BetterWright Docker" \
       org.opencontainers.image.base.name="$BASE_IMAGE" \
       io.betterwright.chromium.tag="$CHROMIUM_TAG" \
       io.betterwright.chromium.archive-sha256="$CHROMIUM_SHA" \
-      io.betterwright.upstream-key="$UPSTREAM_KEY" \
-      io.betterwright.recipe-key="$RECIPE_KEY"
+      io.betterwright.upstream-key="$UPSTREAM_HASH" \
+      io.betterwright.recipe-key="$RECIPE_HASH"
 USER 10000:10000
 WORKDIR /home/betterwright
 STOPSIGNAL SIGTERM
