@@ -76,7 +76,14 @@ The image is built once, tested offline and against example.com, scanned for
 known vulnerabilities and serialized. The publish job only receives a verified
 image. The workflow rejects fixable HIGH and CRITICAL CVEs; the scan report
 also records unfixed issues for review. A failed build, test, or scan leaves latest unchanged.
-No scanner guarantees that a browser is free of vulnerabilities.
+No scanner guarantees that a browser is free of vulnerabilities. The image
+does not discard unfixed vulnerabilities from the report; some Debian issues
+may have no vendor fix at build time. An explicit scoped compatibility
+override updates the upstream optional ws 8.21.0 dependency to the patched
+8.x line (8.23.0 or newer) for
+[CVE-2026-140009](https://github.com/websockets/ws/security/advisories/GHSA-37g9-w4hg-h9qr).
+The build verifies this override if the vulnerable dependency is declared.
+The BetterWright package itself and its managed Chromium remain unmodified.
 
 Watchtower can follow latest with its existing all-containers configuration;
 no Watchtower labels are required. For graceful updates, configure the

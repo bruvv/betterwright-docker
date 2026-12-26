@@ -8,5 +8,6 @@ tar -xzf .generated/trivy/trivy.tgz -C .generated/trivy trivy
 .generated/trivy/trivy image --scanners vuln --timeout 15m --format json --output .generated/vulnerabilities.json "$1"
 jq -e '.Results | type == "array" and length > 0' .generated/vulnerabilities.json >/dev/null
 jq -r '[.Results[]?.Vulnerabilities[]?] | group_by(.Severity) | .[] | "\(.[0].Severity): \(length)"' .generated/vulnerabilities.json
-# Gate known fixable HIGH and CRITICAL CVEs; also disclose unfixed CVEs in report.
+# Gate known fixable HIGH and CRITICAL CVEs; disclose the details in output.
+jq -r '.Results[]?.Vulnerabilities[]? | select((.Severity=="HIGH" or .Severity=="CRITICAL") and ((.FixedVersion // "") != "")) | [.VulnerabilityID,.PkgName,.InstalledVersion,.FixedVersion,.Severity] | @tsv' .generated/vulnerabilities.json
 jq -e '[.Results[]?.Vulnerabilities[]? | select((.Severity=="HIGH" or .Severity=="CRITICAL") and ((.FixedVersion // "") != ""))] | length == 0' .generated/vulnerabilities.json

@@ -11,9 +11,10 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 COPY .generated/betterwright.tgz /tmp/betterwright.tgz
 USER 10000:10000
 ENV HOME=/home/betterwright
-RUN printf '{"private":true,"dependencies":{"betterwright":"file:/tmp/betterwright.tgz"}}\n' > package.json \
+RUN printf '{"private":true,"dependencies":{"betterwright":"file:/tmp/betterwright.tgz"},"overrides":{"ws@8.21.0":"^8.23.0"}}\n' > package.json \
     && bun install --production \
     && test "$(bun -e 'console.log(require("./node_modules/betterwright/package.json").version)')" = "$BW_VERSION" \
+    && bun -e 'const r=require("node:module").createRequire(require.resolve("./node_modules/betterwright/package.json")); const p=r("./package.json"); if(p.optionalDependencies?.ws==="8.21.0"){const v=r("ws/package.json").version; const [major,minor]=v.split(".").map(Number); if(major!==8||minor<23) throw Error("ws security override not applied"); console.log("ws security version: "+v)}' \
     && ./node_modules/.bin/betterwright setup \
     && test -x "$HOME/.betterwright/chromium/linux-x64/betterchromium" \
     && bun -e 'const r=require(process.env.HOME+"/.betterwright/chromium/linux-x64/.betterwright-install.json"); if(r.sha256!==process.env.CHROMIUM_SHA) process.exit(1)'
