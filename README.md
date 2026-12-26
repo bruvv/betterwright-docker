@@ -81,7 +81,7 @@ No scanner guarantees that a browser is free of vulnerabilities.
 Watchtower can follow latest with its existing all-containers configuration;
 no Watchtower labels are required. For graceful updates, configure the
 existing Watchtower service globally with its documented --stop-timeout 60s
-(or corresponding configuration). This gives BetterWright enough time to close
+(or WATCHTOWER_TIMEOUT=60s). This gives BetterWright enough time to close
 profiles before replacement. Watchtower needs Docker API compatibility; check
 your installed version. Its upstream repository is archived, so its limitations
 should be considered separately. The real Watchtower CI check only operates on
@@ -111,6 +111,48 @@ pre-update data backup to a separate volume; downgrading an already migrated
 profile is not guaranteed. Then use docker compose pull and docker compose up
 -d; repeat the smoke test before re-enabling updates. Keep the known-good
 immutable reference instead of latest until the bad release is resolved.
+
+### Concrete local backup and restore
+
+Run from the Compose project directory. Make sure a Watchtower replacement
+cannot begin while this backup is in progress. This example uses the default
+named volume; inspect the real service configuration first if you changed it.
+
+```sh
+ACTIVE=$(docker compose ps -q betterwright)
+PREVIOUS_IMAGE=$(docker inspect -f '{{.Image}}' "$ACTIVE")
+docker image inspect "$PREVIOUS_IMAGE" --format '{{range .RepoDigests}}{{println .}}{{end}}'
+docker compose stop betterwright
+umask 077
+BACKUP="betterwright-home-$(date +%Y%m%d-%H%M%S).tar"
+docker run --rm --network none --read-only --user 10000:10000 \
+  --mount type=volume,source=betterwright-home,target=/home/betterwright,readonly \
+  --entrypoint tar "$PREVIOUS_IMAGE" -C /home/betterwright -cf - . > "$BACKUP"
+tar -tf "$BACKUP" >/dev/null
+docker compose start betterwright
+```
+
+Record the printed known-good registry digest alongside the encrypted backup.
+The tar contains private browser data; do not upload it anywhere public.
+Before restoring, stop BetterWright, pause the existing Watchtower service
+temporarily, and pull that verified digest. Restore into a **new** volume,
+leaving the current state intact:
+
+```sh
+# OLD_IMAGE must be set to your recorded immutable ghcr.io/...@sha256:... reference.
+docker pull "$OLD_IMAGE"
+RESTORE_VOLUME="betterwright-home-restore-$(date +%Y%m%d-%H%M%S)"
+docker volume create "$RESTORE_VOLUME"
+docker run --rm -i --network none --read-only --user 10000:10000 \
+  --mount "type=volume,source=$RESTORE_VOLUME,target=/home/betterwright" \
+  --entrypoint tar "$OLD_IMAGE" -C /home/betterwright -xpf - < "$BACKUP"
+```
+
+Edit your local Compose volume name to the printed restore volume
+and BETTERWRIGHT_IMAGE to your verified immutable digest. Run
+docker compose config, then docker compose up -d and the offline smoke test.
+Inspect your existing browser state before resuming Watchtower. Keep the
+original data volume and backup until you know the rollback is good.
 
 Tags: latest tracks the last successful release; the bare BetterWright
 version tracks its most recent successful system rebuild; the full version
