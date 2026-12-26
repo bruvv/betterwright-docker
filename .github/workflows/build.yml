@@ -125,6 +125,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.verify.outputs.artifact_id }}
           path: approved
+          merge-multiple: true
       - name: Verify image archive and identity before publishing
         env:
           EXPECTED_ID: ${{ needs.verify.outputs.imageid }}
